@@ -163,6 +163,15 @@ describe("Idempotency-Key", () => {
     expect(await count()).toBe(1n);
     expect((await get(first.id)).json()).toEqual(first);
   });
+
+  test("422 idempotency_key_reused when the same key comes with the same amount written differently", async () => {
+    await post(validBody, "key-1");
+
+    const response = await post({ ...validBody, amount: "150" }, "key-1");
+
+    expectError(response, 422, "idempotency_key_reused");
+    expect(await count()).toBe(1n);
+  });
 });
 
 describe("GET /requirements", () => {

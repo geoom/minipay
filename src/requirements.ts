@@ -88,14 +88,8 @@ async function createRequirement(
   pool: Pool,
   input: { customer_reference: string; currency: string; amount_minor: bigint },
   idempotencyKey: string | undefined,
+  requestHash: string | null,
 ): Promise<Row> {
-  const requestHash =
-    idempotencyKey === undefined
-      ? null
-      : createHash("sha256")
-          .update(JSON.stringify([input.customer_reference, input.currency, input.amount_minor.toString()]))
-          .digest("hex");
-
   const inserted = await pool.query<Row>(
     `INSERT INTO requirements (customer_reference, currency, amount_minor, idempotency_key, request_hash)
      VALUES ($1, $2, $3, $4, $5)
@@ -121,10 +115,18 @@ export function requirementRoutes(app: FastifyInstance, pool: Pool) {
     const headers = validate(createHeaders, request.headers);
     const body = validate(createBody, request.body);
     const amount_minor = parseAmount(body.amount, body.currency);
+    const idempotencyKey = headers["idempotency-key"];
+    const requestHash =
+      idempotencyKey === undefined
+        ? null
+        : createHash("sha256")
+            .update(JSON.stringify([body.customer_reference, body.currency, body.amount]))
+            .digest("hex");
     const row = await createRequirement(
       pool,
       { customer_reference: body.customer_reference, currency: body.currency, amount_minor },
-      headers["idempotency-key"],
+      idempotencyKey,
+      requestHash,
     );
     return reply.code(201).send(toJson(row));
   });
