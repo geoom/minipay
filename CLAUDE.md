@@ -55,7 +55,7 @@ web/
 
 ## Non-goals
 
-- No Docker, auth, Kubernetes or CI config.
+- No auth, Kubernetes or CI config. Docker is limited to `Dockerfile` and `docker-compose.yml` to run the app.
 - No tests for React components.
 - No router, state library, data-fetching library, CSS framework or component library in the UI.
 - No features beyond my requests.
