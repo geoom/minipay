@@ -203,6 +203,43 @@ describe("GET /requirements/:id/movements", () => {
     ]);
   });
 
+  test("a refund that waited for the requirement lock is listed after the payment that succeeded during the wait and made it possible", async () => {
+    const requirement = (await post({ ...validBody, amount: "100.00" })).json<Requirement>();
+    const first = await createPayment(requirement.id, "100.00");
+    const second = await createPayment(requirement.id, "50.00");
+    await moveTo(first.id, "processing", "succeeded");
+    await moveTo(second.id, "processing");
+
+    const holder = await pool.connect();
+    let refund: Promise<{ id: string }>;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM requirements WHERE id = $1 FOR UPDATE", [requirement.id]);
+      refund = ok("POST", `/requirements/${requirement.id}/refunds`, { amount: "50.00", currency: "USD" });
+      let waiting = 0n;
+      for (let attempt = 0; attempt < 200 && waiting === 0n; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const { rows } = await pool.query<{ count: bigint }>(
+          "SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        );
+        waiting = rows[0].count;
+      }
+      expect(waiting).toBe(1n);
+      await moveTo(second.id, "succeeded");
+    } finally {
+      await holder.query("COMMIT");
+      holder.release();
+    }
+    const { id: refundId } = await refund;
+
+    const body = await ok<Movements>("GET", `/requirements/${requirement.id}/movements`);
+
+    expect(body.movements.map(({ id, net }) => [id, net])).toEqual([
+      [first.id, "100.00"],
+      [second.id, "150.00"],
+      [refundId, "100.00"],
+    ]);
+  });
 });
 
 describe("Idempotency-Key", () => {

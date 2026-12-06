@@ -126,8 +126,8 @@ async function createRefund(
 
     const inserted = await client.query<Row>(
       `WITH f AS (
-         INSERT INTO refunds (requirement_id, amount_minor, idempotency_key, request_hash)
-         VALUES ($1, $2, $3, $4)
+         INSERT INTO refunds (requirement_id, amount_minor, idempotency_key, request_hash, created_at)
+         VALUES ($1, $2, $3, $4, clock_timestamp())
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING *
        )
