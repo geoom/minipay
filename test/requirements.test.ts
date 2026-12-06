@@ -9,6 +9,8 @@ type Requirement = {
   customer_reference: string;
   currency: string;
   amount: string;
+  status: "open" | "closed";
+  balances: Record<string, string>;
   created_at: string;
 };
 
@@ -26,7 +28,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query("TRUNCATE requirements");
+  await pool.query("TRUNCATE payments, requirements");
 });
 
 afterAll(async () => {
@@ -75,7 +77,7 @@ function expectValidationError(response: Response, path?: string) {
 }
 
 describe("POST /requirements", () => {
-  test("stores the amount as minor units and returns it as a decimal string", async () => {
+  test("stores the amount as minor units and returns it, with zero balances, as decimal strings", async () => {
     const response = await post({ ...validBody, amount: "150.5" });
 
     expect(response.statusCode).toBe(201);
@@ -85,6 +87,15 @@ describe("POST /requirements", () => {
       customer_reference: "cust-42",
       currency: "USD",
       amount: "150.50",
+      status: "open",
+      balances: {
+        paid: "0.00",
+        pending_in: "0.00",
+        refunded: "0.00",
+        net: "0.00",
+        outstanding: "150.50",
+        refundable: "0.00",
+      },
       created_at: expect.any(String),
     });
     const { rows } = await pool.query("SELECT amount_minor FROM requirements WHERE id = $1", [body.id]);
@@ -201,11 +212,44 @@ describe("GET /requirements", () => {
     expect(ids).toEqual(rows.map((row) => row.id));
   });
 
+  test("filters by status: closed once succeeded payments cover the amount, pending payments do not count", async () => {
+    const { rows } = await pool.query<{ id: string; customer_reference: string }>(
+      `INSERT INTO requirements (customer_reference, currency, amount_minor)
+       SELECT unnest($1::text[]), 'USD', 10000
+       RETURNING id, customer_reference`,
+      [["unpaid", "pending", "exact", "over"]],
+    );
+    const id = Object.fromEntries(rows.map((row) => [row.customer_reference, row.id]));
+    await pool.query(
+      `INSERT INTO payments (requirement_id, amount_minor, status, succeeded_at, failed_at)
+       SELECT r, a, s,
+         CASE WHEN s = 'succeeded' THEN now() END,
+         CASE WHEN s = 'failed' THEN now() END
+       FROM unnest($1::uuid[], $2::bigint[], $3::text[]) AS p(r, a, s)`,
+      [
+        [id.pending, id.exact, id.exact, id.over, id.over],
+        [10000, 10000, 50000, 8000, 5000],
+        ["processing", "succeeded", "failed", "succeeded", "succeeded"],
+      ],
+    );
+
+    const ids = async (status: string) => {
+      const response = await list({ status });
+      expect(response.statusCode).toBe(200);
+      const page = response.json<Page>();
+      expect(page.data.every((item) => item.status === status)).toBe(true);
+      return page.data.map((item) => item.id).sort();
+    };
+
+    expect(await ids("open")).toEqual([id.unpaid, id.pending].sort());
+    expect(await ids("closed")).toEqual([id.exact, id.over].sort());
+  });
+
   test.each([
     ["limit=0", { limit: "0" }, "limit"],
     ["limit=101", { limit: "101" }, "limit"],
     ["a cursor that is not ours", { cursor: "garbage" }, "cursor"],
-    ["a status filter, not supported yet", { status: "open" }, undefined],
+    ["an unknown status", { status: "paid" }, "status"],
   ])("422 validation_error: %s", async (_name, query, path) => {
     expectValidationError(await list(query), path);
   });

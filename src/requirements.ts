@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
+import { balances, type PaymentStatus } from "./balance.ts";
 import { AppError } from "./errors.ts";
 import { formatAmount, parseAmount } from "./money.ts";
 
@@ -11,7 +12,7 @@ const createBody = z.strictObject({
   amount: z.string(),
 });
 
-const createHeaders = z.object({
+export const createHeaders = z.object({
   "idempotency-key": z.string().min(1).max(255).optional(),
 });
 
@@ -25,7 +26,7 @@ const cursorContent = z.tuple([
   z.uuid(),
 ]);
 
-const cursor = z.string().transform((text, ctx) => {
+export const cursor = z.string().transform((text, ctx) => {
   try {
     return cursorContent.parse(JSON.parse(Buffer.from(text, "base64url").toString("utf8")));
   } catch {
@@ -37,12 +38,16 @@ const cursor = z.string().transform((text, ctx) => {
 const listQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   cursor: cursor.optional(),
+  status: z.enum(["open", "closed"]).optional(),
 });
 
 const uuid = z.uuid();
 
-const columns = `id, customer_reference, currency, amount_minor, created_at,
-  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at`;
+export function cursorAt(column: string): string {
+  return `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at`;
+}
+
+const columns = `id, customer_reference, currency, amount_minor, created_at, ${cursorAt("created_at")}`;
 
 type Row = {
   id: string;
@@ -53,7 +58,9 @@ type Row = {
   cursor_at: string;
 };
 
-function validate<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
+type PaymentFact = { amount_minor: bigint; status: PaymentStatus };
+
+export function validate<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   const result = schema.safeParse(value);
   if (!result.success) {
     throw new AppError(
@@ -66,17 +73,45 @@ function validate<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   return result.data;
 }
 
-function toJson(row: Row) {
+export async function loadPayments(pool: Pool, requirementIds: string[]): Promise<Map<string, PaymentFact[]>> {
+  const { rows } = await pool.query<PaymentFact & { requirement_id: string }>(
+    "SELECT requirement_id, amount_minor, status FROM payments WHERE requirement_id = ANY($1::uuid[])",
+    [requirementIds],
+  );
+  const byRequirement = new Map<string, PaymentFact[]>();
+  for (const { requirement_id, ...fact } of rows) {
+    byRequirement.set(requirement_id, [...(byRequirement.get(requirement_id) ?? []), fact]);
+  }
+  return byRequirement;
+}
+
+function toJson(row: Row, payments: PaymentFact[]) {
+  const balance = balances(row, payments, []);
+  const format = (amount: bigint) => formatAmount(amount, row.currency);
   return {
     id: row.id,
     customer_reference: row.customer_reference,
     currency: row.currency,
-    amount: formatAmount(row.amount_minor, row.currency),
+    amount: format(row.amount_minor),
+    status: balance.status,
+    balances: {
+      paid: format(balance.paid),
+      pending_in: format(balance.pending_in),
+      refunded: format(balance.refunded),
+      net: format(balance.net),
+      outstanding: format(balance.outstanding),
+      refundable: format(balance.refundable),
+    },
     created_at: row.created_at.toISOString(),
   };
 }
 
-function encodeCursor(row: Row): string {
+async function withBalances(pool: Pool, rows: Row[]) {
+  const payments = await loadPayments(pool, rows.map((row) => row.id));
+  return rows.map((row) => toJson(row, payments.get(row.id) ?? []));
+}
+
+export function encodeCursor(row: { cursor_at: string; id: string }): string {
   return Buffer.from(JSON.stringify([row.cursor_at, row.id])).toString("base64url");
 }
 
@@ -128,7 +163,8 @@ export function requirementRoutes(app: FastifyInstance, pool: Pool) {
       idempotencyKey,
       requestHash,
     );
-    return reply.code(201).send(toJson(row));
+    const [json] = await withBalances(pool, [row]);
+    return reply.code(201).send(json);
   });
 
   app.get("/requirements/:id", async (request) => {
@@ -136,28 +172,26 @@ export function requirementRoutes(app: FastifyInstance, pool: Pool) {
     if (!uuid.safeParse(id).success) throw notFound();
     const { rows } = await pool.query<Row>(`SELECT ${columns} FROM requirements WHERE id = $1`, [id]);
     if (!rows[0]) throw notFound();
-    return toJson(rows[0]);
+    const [json] = await withBalances(pool, rows);
+    return json;
   });
 
   app.get("/requirements", async (request) => {
     const query = validate(listQuery, request.query);
-    const { rows } = query.cursor
-      ? await pool.query<Row>(
-          `SELECT ${columns} FROM requirements
-           WHERE (created_at, id) < ($1::timestamptz, $2::uuid)
-           ORDER BY created_at DESC, id DESC
-           LIMIT $3`,
-          [query.cursor[0], query.cursor[1], query.limit + 1],
-        )
-      : await pool.query<Row>(
-          `SELECT ${columns} FROM requirements
-           ORDER BY created_at DESC, id DESC
-           LIMIT $1`,
-          [query.limit + 1],
-        );
+    const { rows } = await pool.query<Row>(
+      `SELECT ${columns} FROM requirements
+       WHERE ($1::timestamptz IS NULL OR (created_at, id) < ($1::timestamptz, $2::uuid))
+         AND ($3::text IS NULL OR ($3::text = 'open') = (amount_minor > (
+           SELECT COALESCE(sum(p.amount_minor), 0) FROM payments p
+           WHERE p.requirement_id = requirements.id AND p.status = 'succeeded'
+         )))
+       ORDER BY created_at DESC, id DESC
+       LIMIT $4`,
+      [query.cursor?.[0] ?? null, query.cursor?.[1] ?? null, query.status ?? null, query.limit + 1],
+    );
     const page = rows.slice(0, query.limit);
     return {
-      data: page.map(toJson),
+      data: await withBalances(pool, page),
       next_cursor: rows.length > query.limit ? encodeCursor(page[page.length - 1]) : null,
     };
   });

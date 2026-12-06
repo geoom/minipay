@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import type { Pool } from "pg";
 import { AppError } from "./errors.ts";
+import { paymentRoutes } from "./payments.ts";
 import { requirementRoutes } from "./requirements.ts";
 
 const webDist = fileURLToPath(new URL("../web/dist/", import.meta.url));
@@ -49,6 +50,7 @@ export function buildApp(pool: Pool, options: { logger?: boolean } = {}) {
   });
 
   requirementRoutes(app, pool);
+  paymentRoutes(app, pool);
 
   app.get("/health", async (_request, reply) => {
     try {
