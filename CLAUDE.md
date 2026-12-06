@@ -35,7 +35,6 @@ src/
   requirements.ts   routes, zod schemas and SQL for requirements
   payments.ts       routes, zod schemas, SQL and payment transitions
   refunds.ts        routes, zod schemas, SQL and refund transitions
-  idempotency.ts
   errors.ts
   money.ts          pure, no db import
   balance.ts        pure, no db import
