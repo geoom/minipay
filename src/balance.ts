@@ -1,6 +1,7 @@
 export const paymentStatuses = ["created", "processing", "succeeded", "failed"] as const;
 export type PaymentStatus = (typeof paymentStatuses)[number];
-export type RefundStatus = "pending" | "completed";
+export const refundStatuses = ["pending", "completed"] as const;
+export type RefundStatus = (typeof refundStatuses)[number];
 
 type Fact<S> = { amount_minor: bigint; status: S };
 

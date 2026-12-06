@@ -2,19 +2,35 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { balances, type PaymentStatus, type RefundStatus } from "./balance.ts";
+import { balances, refundStatuses, type PaymentStatus, type RefundStatus } from "./balance.ts";
 import { AppError } from "./errors.ts";
 import { formatAmount, parseAmount } from "./money.ts";
-import { createHeaders, validate } from "./requirements.ts";
+import { createHeaders, cursor, cursorAt, encodeCursor, validate } from "./requirements.ts";
+
+const transitions: Record<RefundStatus, readonly RefundStatus[]> = {
+  pending: ["completed"],
+  completed: [],
+};
 
 const createBody = z.strictObject({
   amount: z.string(),
   currency: z.string(),
 });
 
+const transitionBody = z.strictObject({
+  to: z.enum(refundStatuses),
+});
+
+const listQuery = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  cursor: cursor.optional(),
+  requirement_id: z.uuid().optional(),
+});
+
 const uuid = z.uuid();
 
-const columns = "f.id, f.requirement_id, f.amount_minor, f.status, f.created_at, f.completed_at, r.currency";
+const columns = `f.id, f.requirement_id, f.amount_minor, f.status, f.created_at, f.completed_at, r.currency,
+  ${cursorAt("f.created_at")}`;
 
 type Row = {
   id: string;
@@ -24,6 +40,7 @@ type Row = {
   created_at: Date;
   completed_at: Date | null;
   currency: string;
+  cursor_at: string;
 };
 
 function toJson(row: Row) {
@@ -70,7 +87,7 @@ async function createRefund(
       "SELECT amount_minor, currency FROM requirements WHERE id = $1 FOR UPDATE",
       [requirementId],
     );
-    if (!requirement.rows[0]) throw new AppError(404, "not_found", "Requirement not found");
+    if (!requirement.rows[0]) throw notFound("Requirement");
     const { currency } = requirement.rows[0];
 
     if (idempotencyKey !== undefined) {
@@ -129,13 +146,35 @@ async function createRefund(
   }
 }
 
+function notFound(resource: "Refund" | "Requirement"): AppError {
+  return new AppError(404, "not_found", `${resource} not found`);
+}
+
+async function transitionRefund(pool: Pool, id: string, to: RefundStatus): Promise<Row> {
+  const from = refundStatuses.filter((status) => transitions[status].includes(to));
+  const updated = await pool.query<Row>(
+    `UPDATE refunds f
+     SET status = $2::text,
+         completed_at = CASE WHEN $2::text = 'completed' THEN now() END
+     FROM requirements r
+     WHERE f.id = $1 AND r.id = f.requirement_id AND f.status = ANY($3::text[])
+     RETURNING ${columns}`,
+    [id, to, from],
+  );
+  if (updated.rows[0]) return updated.rows[0];
+
+  const current = await pool.query<{ status: RefundStatus }>("SELECT status FROM refunds WHERE id = $1", [id]);
+  if (!current.rows[0]) throw notFound("Refund");
+  throw new AppError(409, "invalid_transition", `A refund cannot move from ${current.rows[0].status} to ${to}`);
+}
+
 export function refundRoutes(app: FastifyInstance, pool: Pool) {
   app.post("/requirements/:id/refunds", async (request, reply) => {
     const { id } = request.params as { id: string };
     const headers = validate(createHeaders, request.headers);
     const body = validate(createBody, request.body);
     const amount_minor = parseAmount(body.amount, body.currency);
-    if (!uuid.safeParse(id).success) throw new AppError(404, "not_found", "Requirement not found");
+    if (!uuid.safeParse(id).success) throw notFound("Requirement");
     const idempotencyKey = headers["idempotency-key"];
     const requestHash =
       idempotencyKey === undefined
@@ -143,5 +182,28 @@ export function refundRoutes(app: FastifyInstance, pool: Pool) {
         : createHash("sha256").update(JSON.stringify([id, body.amount, body.currency])).digest("hex");
     const row = await createRefund(pool, id, { amount_minor, currency: body.currency }, idempotencyKey, requestHash);
     return reply.code(201).send(toJson(row));
+  });
+  app.post("/refunds/:id/transitions", async (request) => {
+    const { id } = request.params as { id: string };
+    const body = validate(transitionBody, request.body);
+    if (!uuid.safeParse(id).success) throw notFound("Refund");
+    return toJson(await transitionRefund(pool, id, body.to));
+  });
+
+  app.get("/refunds", async (request) => {
+    const query = validate(listQuery, request.query);
+    const { rows } = await pool.query<Row>(
+      `SELECT ${columns} FROM refunds f JOIN requirements r ON r.id = f.requirement_id
+       WHERE ($1::timestamptz IS NULL OR (f.created_at, f.id) < ($1::timestamptz, $2::uuid))
+         AND ($3::uuid IS NULL OR f.requirement_id = $3::uuid)
+       ORDER BY f.created_at DESC, f.id DESC
+       LIMIT $4`,
+      [query.cursor?.[0] ?? null, query.cursor?.[1] ?? null, query.requirement_id ?? null, query.limit + 1],
+    );
+    const page = rows.slice(0, query.limit);
+    return {
+      data: page.map(toJson),
+      next_cursor: rows.length > query.limit ? encodeCursor(page[page.length - 1]) : null,
+    };
   });
 }
