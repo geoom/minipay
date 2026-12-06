@@ -30,6 +30,9 @@ status      = outstanding > 0 ? open : closed
 - Balances are computed by one pure function from a requirement, its payments and its refunds.
 - A new payment on a closed requirement is rejected (409); one created while it was open can still succeed.
 - Transitions: payments and refunds move through endpoints that simulate the gateway; the allowed moves live in one table. Payments: created → processing → succeeded | failed. Any other is rejected (409). A requirement's status is never moved by hand.
+- A refund above the refundable balance is rejected (409).
+- Concurrency: refunds and payments take a row lock on their requirement (`SELECT ... FOR UPDATE`) in the same transaction that reads the balance and inserts. Under READ COMMITTED, without it, two refunds read the same balance and both insert.
+- Refunds: pending → completed. A refund cannot fail, kept to the brief.
 
 ## Verified
 
@@ -40,6 +43,11 @@ status      = outstanding > 0 ? open : closed
 - Overpayment opens a refundable balance; a payment on a closed requirement is rejected; currency mismatch (integration).
 - 10 parallel requests with one key create one payment, with no lock yet: the unique index alone holds.
 - The transition table (unit); invalid transitions rejected (integration).
+- A pending refund reduces refundable at once; completing it changes nothing; a refund never reopens a requirement; idempotent refund retries; invalid refund transitions (integration).
+
+## Found in tests
+
+- Without a lock, 20 parallel refunds of 10.00 against 50.00 refundable created `<min>`–`<max>` refunds instead of 5. Failed`<N>`/10 runs.
 
 ## Open, to settle in code
 
