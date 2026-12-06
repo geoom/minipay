@@ -113,6 +113,33 @@ async function withBalances(pool: Pool, rows: Row[]) {
   return rows.map((row) => toJson(row, payments.get(row.id) ?? [], refunds.get(row.id) ?? []));
 }
 
+type MovementRow =
+  | { type: "payment"; id: string; amount_minor: bigint; status: PaymentStatus; at: Date | null }
+  | { type: "refund"; id: string; amount_minor: bigint; status: RefundStatus; at: Date };
+
+async function readMovements(pool: Pool, id: string) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const requirement = await client.query<Row>(`SELECT ${columns} FROM requirements WHERE id = $1`, [id]);
+    if (!requirement.rows[0]) throw notFound();
+    const facts = await client.query<MovementRow>(
+      `SELECT 'payment' AS type, id, amount_minor, status, succeeded_at AS at FROM payments WHERE requirement_id = $1
+       UNION ALL
+       SELECT 'refund', id, amount_minor, status, created_at FROM refunds WHERE requirement_id = $1
+       ORDER BY at NULLS LAST, type, id`,
+      [id],
+    );
+    await client.query("COMMIT");
+    return { requirement: requirement.rows[0], facts: facts.rows };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export function encodeCursor(row: { cursor_at: string; id: string }): string {
   return Buffer.from(JSON.stringify([row.cursor_at, row.id])).toString("base64url");
 }
@@ -176,6 +203,32 @@ export function requirementRoutes(app: FastifyInstance, pool: Pool) {
     if (!rows[0]) throw notFound();
     const [json] = await withBalances(pool, rows);
     return json;
+  });
+
+  app.get("/requirements/:id/movements", async (request) => {
+    const { id } = request.params as { id: string };
+    if (!uuid.safeParse(id).success) throw notFound();
+    const { requirement, facts } = await readMovements(pool, id);
+    const payments = facts.filter((fact) => fact.type === "payment");
+    const refunds = facts.filter((fact) => fact.type === "refund");
+    const format = (amount: bigint) => formatAmount(amount, requirement.currency);
+    let net = 0n;
+    const movements = facts.flatMap((fact) => {
+      if (fact.at === null) return [];
+      net += fact.type === "payment" ? fact.amount_minor : -fact.amount_minor;
+      return [
+        {
+          type: fact.type,
+          id: fact.id,
+          amount: format(fact.amount_minor),
+          currency: requirement.currency,
+          status: fact.status,
+          at: fact.at.toISOString(),
+          net: format(net),
+        },
+      ];
+    });
+    return { ...toJson(requirement, payments, refunds), movements };
   });
 
   app.get("/requirements", async (request) => {

@@ -33,6 +33,18 @@ type Refund = {
   completed_at: string | null;
 };
 
+type Movement = {
+  type: "payment" | "refund";
+  id: string;
+  amount: string;
+  currency: string;
+  status: string;
+  at: string;
+  net: string;
+};
+
+type RequirementMovements = Requirement & { movements: Movement[] };
+
 const transitions: Record<PaymentStatus, PaymentStatus[]> = {
   created: ["processing"],
   processing: ["succeeded", "failed"],
@@ -301,7 +313,7 @@ const balanceLabels: [keyof Requirement["balances"], string][] = [
 ];
 
 function RequirementDetail({ id }: { id: string }) {
-  const [requirement, setRequirement] = useState<Requirement | null>(null);
+  const [requirement, setRequirement] = useState<RequirementMovements | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -314,7 +326,7 @@ function RequirementDetail({ id }: { id: string }) {
   const [completeProblem, setCompleteProblem] = useState<Problem | null>(null);
 
   async function loadRequirement() {
-    const result = await request<Requirement>(`/requirements/${id}`);
+    const result = await request<RequirementMovements>(`/requirements/${id}/movements`);
     if (result.ok) {
       setRequirement(result.data);
     } else {
@@ -504,6 +516,35 @@ function RequirementDetail({ id }: { id: string }) {
           {refundsLoading ? "Loading…" : "Load more"}
         </button>
       )}
+      <h3>Movements</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Type</th>
+            <th className="amount">Amount</th>
+            <th>Status</th>
+            <th>At</th>
+            <th className="amount">Net</th>
+          </tr>
+        </thead>
+        <tbody>
+          {requirement.movements.map((movement) => (
+            <tr key={movement.id}>
+              <td>{movement.type}</td>
+              <td className="amount">
+                {movement.type === "refund" ? "−" : "+"}
+                {movement.amount} {movement.currency}
+              </td>
+              <td>{movement.status}</td>
+              <td>{new Date(movement.at).toLocaleString()}</td>
+              <td className="amount">
+                {movement.net} {movement.currency}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {requirement.movements.length === 0 && <p>No movements yet.</p>}
     </>
   );
 }

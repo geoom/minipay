@@ -16,6 +16,18 @@ type Requirement = {
 
 type Page = { data: Requirement[]; next_cursor: string | null };
 
+type Movement = {
+  type: "payment" | "refund";
+  id: string;
+  amount: string;
+  currency: string;
+  status: string;
+  at: string;
+  net: string;
+};
+
+type Movements = Requirement & { movements: Movement[] };
+
 type Response = Awaited<ReturnType<typeof app.inject>>;
 
 const pool = createPool(testDatabaseUrl());
@@ -66,6 +78,20 @@ function expectError(response: Response, statusCode: number, code: string) {
   expect(body.error.code).toBe(code);
   expect(typeof body.error.message).toBe("string");
   return body.error as { code: string; message: string; details: unknown };
+}
+
+async function ok<T = { id: string }>(method: "GET" | "POST", url: string, payload?: object): Promise<T> {
+  const response = await app.inject({ method, url, payload });
+  expect(response.statusCode).toBeLessThan(300);
+  return response.json<T>();
+}
+
+function createPayment(requirementId: string, amount: string) {
+  return ok("POST", `/requirements/${requirementId}/payments`, { amount, currency: "USD" });
+}
+
+async function moveTo(paymentId: string, ...statuses: string[]) {
+  for (const to of statuses) await ok("POST", `/payments/${paymentId}/transitions`, { to });
 }
 
 function expectValidationError(response: Response, path?: string) {
@@ -152,6 +178,31 @@ describe("GET /requirements/:id", () => {
   ])("404 not_found for %s", async (_name, id) => {
     expectError(await get(id), 404, "not_found");
   });
+});
+
+describe("GET /requirements/:id/movements", () => {
+  test("lists payments by success time and refunds by creation time, with a running net: 100.00 due, 80.00 and 50.00 succeeded, 30.00 failed, 20.00 refunded", async () => {
+    const requirement = (await post({ ...validBody, amount: "100.00" })).json<Requirement>();
+    const fifty = await createPayment(requirement.id, "50.00");
+    const eighty = await createPayment(requirement.id, "80.00");
+    const thirty = await createPayment(requirement.id, "30.00");
+    await moveTo(eighty.id, "processing", "succeeded");
+    await moveTo(fifty.id, "processing", "succeeded");
+    await moveTo(thirty.id, "processing", "failed");
+    const refund = await ok("POST", `/requirements/${requirement.id}/refunds`, { amount: "20.00", currency: "USD" });
+
+    const body = await ok<Movements>("GET", `/requirements/${requirement.id}/movements`);
+
+    expect(body.status).toBe("closed");
+    expect(body.balances).toMatchObject({ net: "110.00", outstanding: "0.00", refundable: "10.00" });
+    const at = expect.any(String);
+    expect(body.movements).toEqual([
+      { type: "payment", id: eighty.id, amount: "80.00", currency: "USD", status: "succeeded", at, net: "80.00" },
+      { type: "payment", id: fifty.id, amount: "50.00", currency: "USD", status: "succeeded", at, net: "130.00" },
+      { type: "refund", id: refund.id, amount: "20.00", currency: "USD", status: "pending", at, net: "110.00" },
+    ]);
+  });
+
 });
 
 describe("Idempotency-Key", () => {
