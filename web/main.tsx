@@ -109,6 +109,14 @@ function ApiErrorView({ problem }: { problem: Problem }) {
 
 const currencies = ["PEN", "USD", "EUR", "JPY", "KWD"];
 
+function when(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function shortKey(key: string): string {
+  return `${key.slice(0, 4)}…${key.slice(-4)}`;
+}
+
 function useIdempotentForm<T>(path: string, empty: Record<string, string>, onDone: (data: T) => void) {
   const [fields, setFields] = useState(empty);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
@@ -195,21 +203,32 @@ function PaymentForm({ requirement, onCreated }: { requirement: Requirement; onC
   const closed = requirement.status === "closed";
 
   return (
-    <form onSubmit={submit}>
-      <fieldset disabled={submitting || closed}>
-        <legend>New payment</legend>
-        <label>
-          Amount ({requirement.currency})
-          <input name="amount" value={fields.amount} onChange={change} placeholder="150.00" inputMode="decimal" />
-        </label>
-        <button type="submit">{submitting ? "Paying…" : "Pay"}</button>
-        {closed && <p className="key">The requirement is closed and accepts no new payments.</p>}
-        <p className="key">
-          Idempotency key: <code>{idempotencyKey}</code>
-        </p>
-      </fieldset>
+    <>
+      <header>
+        <h3>Payments</h3>
+        <form onSubmit={submit}>
+          <input
+            name="amount"
+            value={fields.amount}
+            onChange={change}
+            placeholder={`Amount (${requirement.currency})`}
+            aria-label={`Amount (${requirement.currency})`}
+            inputMode="decimal"
+            disabled={submitting || closed}
+          />
+          <button type="submit" disabled={submitting || closed}>
+            {submitting ? "Paying…" : "Pay"}
+          </button>
+        </form>
+      </header>
+      <p className="hint">
+        <span>{closed ? "Closed: accepts no new payments." : `${requirement.balances.outstanding} ${requirement.currency} outstanding.`}</span>
+        <span title={idempotencyKey}>
+          key <code>{shortKey(idempotencyKey)}</code>
+        </span>
+      </p>
       {problem && <ApiErrorView problem={problem} />}
-    </form>
+    </>
   );
 }
 
@@ -221,20 +240,34 @@ function RefundForm({ requirement, onCreated }: { requirement: Requirement; onCr
   );
 
   return (
-    <form onSubmit={submit}>
-      <fieldset disabled={submitting}>
-        <legend>New refund</legend>
-        <label>
-          Amount ({requirement.currency})
-          <input name="amount" value={fields.amount} onChange={change} placeholder="10.00" inputMode="decimal" />
-        </label>
-        <button type="submit">{submitting ? "Refunding…" : "Refund"}</button>
-        <p className="key">
-          Idempotency key: <code>{idempotencyKey}</code>
-        </p>
-      </fieldset>
+    <>
+      <header>
+        <h3>Refunds</h3>
+        <form onSubmit={submit}>
+          <input
+            name="amount"
+            value={fields.amount}
+            onChange={change}
+            placeholder={`Amount (${requirement.currency})`}
+            aria-label={`Amount (${requirement.currency})`}
+            inputMode="decimal"
+            disabled={submitting}
+          />
+          <button type="submit" disabled={submitting}>
+            {submitting ? "Refunding…" : "Refund"}
+          </button>
+        </form>
+      </header>
+      <p className="hint">
+        <span>
+          Up to {requirement.balances.refundable} {requirement.currency} refundable.
+        </span>
+        <span title={idempotencyKey}>
+          key <code>{shortKey(idempotencyKey)}</code>
+        </span>
+      </p>
       {problem && <ApiErrorView problem={problem} />}
-    </form>
+    </>
   );
 }
 
@@ -284,7 +317,7 @@ function RequirementList() {
               <td className="amount">
                 {item.amount} {item.currency}
               </td>
-              <td>{new Date(item.created_at).toLocaleString()}</td>
+              <td>{when(item.created_at)}</td>
               <td>
                 <code>{item.id}</code>
               </td>
@@ -423,128 +456,145 @@ function RequirementDetail({ id }: { id: string }) {
 
   return (
     <>
-      <p>
-        <a href="#/">Back to requirements</a>
-      </p>
-      <h2>{requirement.customer_reference}</h2>
-      <p>
-        {requirement.amount} {requirement.currency} · <strong>{requirement.status}</strong> · <code>{requirement.id}</code>
-      </p>
+      <div className="head">
+        <a href="#/">← Requirements</a>
+        <h2>{requirement.customer_reference}</h2>
+        <span className={`badge ${requirement.status}`}>{requirement.status}</span>
+        <span className="meta">
+          {requirement.amount} {requirement.currency}
+        </span>
+        <code>{requirement.id}</code>
+      </div>
       <dl className="balances">
         {balanceLabels.map(([key, label]) => (
-          <div key={key}>
+          <div key={key} className={key === "outstanding" || key === "refundable" ? "key-figure" : undefined}>
             <dt>{label}</dt>
             <dd>
-              {requirement.balances[key]} {requirement.currency}
+              {requirement.balances[key]} <small>{requirement.currency}</small>
             </dd>
           </div>
         ))}
       </dl>
-      <PaymentForm key={requirement.id} requirement={requirement} onCreated={created} />
-      <h3>Payments</h3>
-      <table>
-        <thead>
-          <tr>
-            <th className="amount">Amount</th>
-            <th>Status</th>
-            <th>Created</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {payments.map((payment) => (
-            <tr key={payment.id}>
-              <td className="amount">
-                {payment.amount} {payment.currency}
-              </td>
-              <td>{payment.status}</td>
-              <td>{new Date(payment.created_at).toLocaleString()}</td>
-              <td className="actions">
-                {transitions[payment.status].map((to) => (
-                  <button key={to} type="button" disabled={moving} onClick={() => move(payment, to)}>
-                    Mark {to}
-                  </button>
-                ))}
-              </td>
+      <div className="columns">
+        <section className="panel">
+          <PaymentForm key={requirement.id} requirement={requirement} onCreated={created} />
+          <table>
+            <thead>
+              <tr>
+                <th className="amount">Amount ({requirement.currency})</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payments.map((payment) => (
+                <tr key={payment.id}>
+                  <td className="amount">{payment.amount}</td>
+                  <td>
+                    <span className={`badge ${payment.status}`}>{payment.status}</span>
+                  </td>
+                  <td className="when">{when(payment.created_at)}</td>
+                  <td className="actions">
+                    {transitions[payment.status].map((to) => (
+                      <button key={to} type="button" disabled={moving} onClick={() => move(payment, to)}>
+                        {to}
+                      </button>
+                    ))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!loading && payments.length === 0 && <p className="empty">No payments yet.</p>}
+          {moveProblem && <ApiErrorView problem={moveProblem} />}
+          {(nextCursor || loading) && (
+            <button type="button" className="more" onClick={() => loadPayments(nextCursor)} disabled={loading || !nextCursor}>
+              {loading ? "Loading…" : "Load more"}
+            </button>
+          )}
+        </section>
+        <section className="panel">
+          <RefundForm key={`refund-${requirement.id}`} requirement={requirement} onCreated={refunded} />
+          <table>
+            <thead>
+              <tr>
+                <th className="amount">Amount ({requirement.currency})</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th>Completed</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {refunds.map((refund) => (
+                <tr key={refund.id}>
+                  <td className="amount">{refund.amount}</td>
+                  <td>
+                    <span className={`badge ${refund.status}`}>{refund.status}</span>
+                  </td>
+                  <td className="when">{when(refund.created_at)}</td>
+                  <td className="when">{refund.completed_at ? when(refund.completed_at) : "—"}</td>
+                  <td className="actions">
+                    {refund.status === "pending" && (
+                      <button type="button" disabled={moving} onClick={() => complete(refund)}>
+                        complete
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!refundsLoading && refunds.length === 0 && <p className="empty">No refunds yet.</p>}
+          {completeProblem && <ApiErrorView problem={completeProblem} />}
+          {(refundsCursor || refundsLoading) && (
+            <button
+              type="button"
+              className="more"
+              onClick={() => loadRefunds(refundsCursor)}
+              disabled={refundsLoading || !refundsCursor}
+            >
+              {refundsLoading ? "Loading…" : "Load more"}
+            </button>
+          )}
+        </section>
+      </div>
+      <section className="panel">
+        <header>
+          <h3>
+            Movements <span>· succeeded payments and refunds, oldest first, with running net</span>
+          </h3>
+        </header>
+        <table>
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th className="amount">Amount ({requirement.currency})</th>
+              <th>Status</th>
+              <th>At</th>
+              <th className="amount">Net ({requirement.currency})</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {!loading && payments.length === 0 && <p>No payments yet.</p>}
-      {moveProblem && <ApiErrorView problem={moveProblem} />}
-      {(nextCursor || loading) && (
-        <button type="button" onClick={() => loadPayments(nextCursor)} disabled={loading || !nextCursor}>
-          {loading ? "Loading…" : "Load more"}
-        </button>
-      )}
-      <RefundForm key={`refund-${requirement.id}`} requirement={requirement} onCreated={refunded} />
-      <h3>Refunds</h3>
-      <table>
-        <thead>
-          <tr>
-            <th className="amount">Amount</th>
-            <th>Status</th>
-            <th>Created</th>
-            <th>Completed</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {refunds.map((refund) => (
-            <tr key={refund.id}>
-              <td className="amount">
-                {refund.amount} {refund.currency}
-              </td>
-              <td>{refund.status}</td>
-              <td>{new Date(refund.created_at).toLocaleString()}</td>
-              <td>{refund.completed_at ? new Date(refund.completed_at).toLocaleString() : "—"}</td>
-              <td className="actions">
-                {refund.status === "pending" && (
-                  <button type="button" disabled={moving} onClick={() => complete(refund)}>
-                    Mark completed
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {!refundsLoading && refunds.length === 0 && <p>No refunds yet.</p>}
-      {completeProblem && <ApiErrorView problem={completeProblem} />}
-      {(refundsCursor || refundsLoading) && (
-        <button type="button" onClick={() => loadRefunds(refundsCursor)} disabled={refundsLoading || !refundsCursor}>
-          {refundsLoading ? "Loading…" : "Load more"}
-        </button>
-      )}
-      <h3>Movements</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>Type</th>
-            <th className="amount">Amount</th>
-            <th>Status</th>
-            <th>At</th>
-            <th className="amount">Net</th>
-          </tr>
-        </thead>
-        <tbody>
-          {requirement.movements.map((movement) => (
-            <tr key={movement.id}>
-              <td>{movement.type}</td>
-              <td className="amount">
-                {movement.type === "refund" ? "−" : "+"}
-                {movement.amount} {movement.currency}
-              </td>
-              <td>{movement.status}</td>
-              <td>{new Date(movement.at).toLocaleString()}</td>
-              <td className="amount">
-                {movement.net} {movement.currency}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {requirement.movements.length === 0 && <p>No movements yet.</p>}
+          </thead>
+          <tbody>
+            {requirement.movements.map((movement) => (
+              <tr key={movement.id}>
+                <td>{movement.type}</td>
+                <td className={`amount ${movement.type === "refund" ? "minus" : "plus"}`}>
+                  {movement.type === "refund" ? "−" : "+"}
+                  {movement.amount}
+                </td>
+                <td>
+                  <span className={`badge ${movement.status}`}>{movement.status}</span>
+                </td>
+                <td className="when">{when(movement.at)}</td>
+                <td className="amount">{movement.net}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {requirement.movements.length === 0 && <p className="empty">No movements yet.</p>}
+      </section>
     </>
   );
 }
@@ -563,7 +613,7 @@ function App() {
   }, []);
 
   return (
-    <main>
+    <main className={requirementId ? "wide" : undefined}>
       <h1>MiniPay</h1>
       {requirementId ? <RequirementDetail key={requirementId} id={requirementId} /> : <RequirementList />}
     </main>

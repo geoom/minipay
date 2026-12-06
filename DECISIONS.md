@@ -33,6 +33,7 @@ status      = outstanding > 0 ? open : closed
 - A refund above the refundable balance is rejected (409).
 - Concurrency: refunds and payments take a row lock on their requirement (`SELECT ... FOR UPDATE`) in the same transaction that reads the balance and inserts. Under READ COMMITTED, without it, two refunds read the same balance and both insert.
 - Refunds: pending → completed. A refund cannot fail, kept to the brief.
+- Movements: a payment counts when it succeeds, a refund when it is created, read in one consistent snapshot.
 
 ## Verified
 
@@ -44,6 +45,7 @@ status      = outstanding > 0 ? open : closed
 - 10 parallel requests with one key create one payment, with no lock yet: the unique index alone holds.
 - The transition table (unit); invalid transitions rejected (integration).
 - A pending refund reduces refundable at once; completing it changes nothing; a refund never reopens a requirement; idempotent refund retries; invalid refund transitions (integration).
+- 100.00 due; 80.00 and 50.00 succeeded, 30.00 failed; refund 20.00 → net 110.00, outstanding 0.00, refundable 10.00, closed.
 
 ## Found in tests
 
