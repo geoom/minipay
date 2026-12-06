@@ -22,19 +22,24 @@ status      = outstanding > 0 ? open : closed
 - Refund allocation: a refund belongs to the requirement, not to a payment. The model cannot say which instrument a refund goes back to.
 - Amount edits: not allowed. Raising the amount after a refund breaks the invariant: due 100.00, paid 150.00, refunded 50.00; raise due to 120.00 and 50.00 was refunded against 30.00 overpaid. Cancelling is out of scope.
 - `closed` means the customer owes nothing. A closed requirement can still hold a refundable balance, so the list gets a `refundable > 0` filter.
-- Transitions: payments and refunds move through endpoints that simulate the gateway. A requirement's status is never moved by hand.
 - A new payment on a closed requirement is rejected; one created while it was open can still succeed.
-- Currency: each payment and refund states its currency; it must equal the requirement's.
+- Currency: each payment and refund states its currency; it must equal the requirement's, else 422.
 - Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Supported currencies and their exponents live in code: PEN, USD, EUR 2; JPY 0; KWD 3. Any other is rejected. Amounts are built from the string, never through a float; zero, extra decimals and values above the BIGINT maximum are rejected.
-- Idempotency: optional `Idempotency-Key` header on every create, refunds included. The key and a hash of the request are stored under a unique index, which is the guarantee; a check in code alone races. Same key and same body replays the original response; same key with a different body is rejected (422). Keys are unique per resource type.
+- Idempotency: optional `Idempotency-Key` header on every create, refunds included. The key and a hash of the request are stored under a unique index, which is the guarantee; a check in code alone races. Same key and same body replays the original response; same key with a different body is rejected (422). Keys are unique per resource type. An idempotent replay is resolved before any business rule: a retry of the payment that closed a requirement returns that payment, not 409.
 - Pagination: cursor on (created_at, id), newest first. Offset pages shift when rows are inserted between requests.
 - Balances are computed by one pure function from a requirement, its payments and its refunds.
+- A new payment on a closed requirement is rejected (409); one created while it was open can still succeed.
+- Transitions: payments and refunds move through endpoints that simulate the gateway; the allowed moves live in one table. Payments: created → processing → succeeded | failed. Any other is rejected (409). A requirement's status is never moved by hand.
 
 ## Verified
 
 - Money parsing and formatting: unit tests in `test/money.test.ts`.
 - Errors: one shape, `{ "error": { "code", "message", "details" } }`, validated before anything is written. Codes: `validation_error` 422 (`details` is `[{ path, message }]`), `invalid_amount` 422, `unsupported_currency` 422, `idempotency_key_reused` 422, `invalid_json` 400, `not_found` 404: integration tests in `test/requirements.test.ts`.
 - Idempotent replay returns `201` with the original body and writes nothing; same key with a different body is rejected (422); pages do not overlap or skip rows, even when rows share a `created_at`: integration tests in `test/requirements.test.ts`.
+- Balance formulas; a failed payment changes no balance (unit).
+- Overpayment opens a refundable balance; a payment on a closed requirement is rejected; currency mismatch (integration).
+- 10 parallel requests with one key create one payment, with no lock yet: the unique index alone holds.
+- The transition table (unit); invalid transitions rejected (integration).
 
 ## Open, to settle in code
 
