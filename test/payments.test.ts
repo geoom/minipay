@@ -189,6 +189,18 @@ describe("Idempotency-Key on payments", () => {
     expect(await paymentCount()).toBe(1n);
   });
 
+  test("a retry of the payment that closed the requirement returns that payment, not 409", async () => {
+    const requirement = await createRequirement("100.00");
+    const first = (await postPayment(requirement.id, { amount: "100.00", currency: "USD" }, "key-1")).json<Payment>();
+    await moveTo(first.id, "processing", "succeeded");
+
+    const retry = await postPayment(requirement.id, { amount: "100.00", currency: "USD" }, "key-1");
+
+    expect(retry.statusCode).toBe(201);
+    expect(retry.json<Payment>().id).toBe(first.id);
+    expect(await paymentCount()).toBe(1n);
+  });
+
   test("422 idempotency_key_reused: the same key and body on another requirement", async () => {
     const first = await createRequirement();
     const second = await createRequirement();
