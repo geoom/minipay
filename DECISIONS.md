@@ -24,20 +24,20 @@ status      = outstanding > 0 ? open : closed
 - `closed` means the customer owes nothing. A closed requirement can still hold a refundable balance, so the list gets a `refundable > 0` filter.
 - Transitions: payments and refunds move through endpoints that simulate the gateway. A requirement's status is never moved by hand.
 - A new payment on a closed requirement is rejected; one created while it was open can still succeed.
-- Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Every amount must be > 0. Currency exponents live in code.
 - Currency: each payment and refund states its currency; it must equal the requirement's.
-- Idempotency key: optional on every create, refunds included.
 - Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Supported currencies and their exponents live in code: PEN, USD, EUR 2; JPY 0; KWD 3. Any other is rejected. Amounts are built from the string, never through a float; zero, extra decimals and values above the BIGINT maximum are rejected.
+- Idempotency: optional `Idempotency-Key` header on every create, refunds included. The key and a hash of the request are stored under a unique index, which is the guarantee; a check in code alone races. Same key and same body replays the original response; same key with a different body is rejected (422). Keys are unique per resource type.
+- Pagination: cursor on (created_at, id), newest first. Offset pages shift when rows are inserted between requests.
 
 ## Verified
 
-Nothing yet.
+- Money parsing and formatting: unit tests in `test/money.test.ts`.
+- Errors: one shape, `{ "error": { "code", "message", "details" } }`, validated before anything is written. Codes: `validation_error` 422 (`details` is `[{ path, message }]`), `invalid_amount` 422, `unsupported_currency` 422, `idempotency_key_reused` 422, `invalid_json` 400, `not_found` 404: integration tests in `test/requirements.test.ts`.
+- Idempotent replay returns `201` with the original body and writes nothing; same key with a different body is rejected (422); pages do not overlap or skip rows, even when rows share a `created_at`: integration tests in `test/requirements.test.ts`.
 
 ## Open, to settle in code
 
 - How concurrent refunds are serialized. A test must fail without the protection first.
-- How a retried request is detected, and what a replay returns.
-- Status code for each rejected rule.
 - What breaks at 100k payments/day.
 
 ## What the brief leaves open

@@ -73,19 +73,11 @@ web/
 
 ## Testing
 
-- Test critical paths only: money representation, business rules, idempotency,
-  concurrency, and the error contract (shape, status codes, nothing written on
-  rejection). A test earns its place by catching a bug that could really happen
-  in one of these.
-- One test per rule or error code, not one per bad input. Do not retest a
-  library (zod, Fastify, pg) or, through HTTP, a pure function that already has
-  unit tests.
-- Prefer one test that catches the real bug over several covering edge cases of
-  the same logic.
-- When proposing tests, list each one with the critical path it protects in a
-  single line. Drop any you cannot justify that way.
-- Unit tests for pure functions; integration tests through HTTP (`app.inject`)
-  against real Postgres.
+- Test critical paths only: money representation, business rules, idempotency, concurrency, and the error contract (shape, status codes, nothing written on rejection). A test earns its place by catching a bug that could really happen in one of these.
+- One test per rule or error code, not one per bad input. Do not retest a library (zod, Fastify, pg) or, through HTTP, a pure function that already has unit tests.
+- Prefer one test that catches the real bug over several covering edge cases of the same logic.
+- When proposing tests, list each one with the critical path it protects in a single line. Drop any you cannot justify that way.
+- Unit tests for pure functions; integration tests through HTTP (`app.inject`) against real Postgres.
 - A concurrency test counts only after it has been seen failing without the protection it checks.
 - Never weaken a test to make it pass. If a test fails or is flaky, report it and explain why.
 
