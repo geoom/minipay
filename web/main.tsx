@@ -65,6 +65,7 @@ function ApiErrorView({ problem }: { problem: Problem }) {
   );
 }
 
+const currencies = ["PEN", "USD", "EUR", "JPY", "KWD"];
 const emptyFields = { customer_reference: "", currency: "", amount: "" };
 
 function CreateForm({ onCreated }: { onCreated: (requirement: Requirement) => void }) {
@@ -74,7 +75,7 @@ function CreateForm({ onCreated }: { onCreated: (requirement: Requirement) => vo
   const [problem, setProblem] = useState<Problem | null>(null);
   const inFlight = useRef(false);
 
-  function change(event: ChangeEvent<HTMLInputElement>) {
+  function change(event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
     setFields({ ...fields, [event.target.name]: event.target.value });
     setIdempotencyKey(crypto.randomUUID());
   }
@@ -111,13 +112,23 @@ function CreateForm({ onCreated }: { onCreated: (requirement: Requirement) => vo
         </label>
         <label>
           Currency
-          <input name="currency" value={fields.currency} onChange={change} placeholder="USD" />
+          <select name="currency" value={fields.currency} onChange={change}>
+            <option value="">Select…</option>
+            {currencies.map((code) => (
+              <option key={code} value={code}>
+                {code}
+              </option>
+            ))}
+          </select>
         </label>
         <label>
           Amount
           <input name="amount" value={fields.amount} onChange={change} placeholder="150.00" inputMode="decimal" />
         </label>
         <button type="submit">{submitting ? "Creating…" : "Create"}</button>
+        <p className="key">
+          Idempotency key: <code>{idempotencyKey}</code>
+        </p>
       </fieldset>
       {problem && <ApiErrorView problem={problem} />}
     </form>
