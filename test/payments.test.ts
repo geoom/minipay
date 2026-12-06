@@ -34,7 +34,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query("TRUNCATE payments, requirements");
+  await pool.query("TRUNCATE refunds, payments, requirements");
 });
 
 afterAll(async () => {
