@@ -27,6 +27,7 @@ status      = outstanding > 0 ? open : closed
 - Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Every amount must be > 0. Currency exponents live in code.
 - Currency: each payment and refund states its currency; it must equal the requirement's.
 - Idempotency key: optional on every create, refunds included.
+- Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Supported currencies and their exponents live in code: PEN, USD, EUR 2; JPY 0; KWD 3. Any other is rejected. Amounts are built from the string, never through a float; zero, extra decimals and values above the BIGINT maximum are rejected.
 
 ## Verified
 
