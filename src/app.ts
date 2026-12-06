@@ -3,6 +3,8 @@ import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import type { Pool } from "pg";
+import { AppError } from "./errors.ts";
+import { requirementRoutes } from "./requirements.ts";
 
 const webDist = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
@@ -19,9 +21,34 @@ const contentTypes: Record<string, string> = {
 };
 
 const notFoundCodes = new Set(["ENOENT", "EISDIR", "ENOTDIR"]);
+const invalidJsonCodes = new Set(["FST_ERR_CTP_INVALID_JSON_BODY", "FST_ERR_CTP_EMPTY_JSON_BODY"]);
+
+function errorBody(code: string, message: string, details: unknown = null) {
+  return { error: { code, message, details } };
+}
 
 export function buildApp(pool: Pool, options: { logger?: boolean } = {}) {
   const app = Fastify({ logger: options.logger ?? false });
+
+  app.setErrorHandler<Error & { code?: string; statusCode?: number }>((error, request, reply) => {
+    if (error instanceof AppError) {
+      return reply.code(error.statusCode).send(errorBody(error.code, error.message, error.details));
+    }
+    if (invalidJsonCodes.has(error.code ?? "")) {
+      return reply.code(400).send(errorBody("invalid_json", "Request body is not valid JSON"));
+    }
+    if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.code(error.statusCode).send(errorBody("bad_request", error.message));
+    }
+    request.log.error(error);
+    return reply.code(500).send(errorBody("internal_error", "Internal server error"));
+  });
+
+  app.setNotFoundHandler((_request, reply) => {
+    return reply.code(404).send(errorBody("not_found", "Route not found"));
+  });
+
+  requirementRoutes(app, pool);
 
   app.get("/health", async (_request, reply) => {
     try {

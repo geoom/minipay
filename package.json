@@ -9,14 +9,15 @@
     "build": "vite build web",
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts & vite build web --watch",
-    "test": "vitest run",
+    "test": "vitest run --no-file-parallelism",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "fastify": "^5.12.8",
     "pg": "^8.23.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
