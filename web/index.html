@@ -5,18 +5,57 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MiniPay</title>
     <style>
-      body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
-      fieldset { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; }
-      label { display: flex; flex-direction: column; gap: 0.25rem; }
-      .key { flex-basis: 100%; margin: 0; font-size: 0.85rem; color: #555; }
-      table { width: 100%; border-collapse: collapse; margin-bottom: 1rem; }
-      th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #ddd; }
+      :root {
+        --accent: #4f46e5;
+        --accent-dark: #4338ca;
+        --accent-soft: #eef2ff;
+        --bg: #f3f4fb;
+        --card: #ffffff;
+        --text: #1e1b3a;
+        --muted: #6b6f8d;
+        --line: #e6e8f5;
+        --danger: #c62845;
+        --shadow: 0 1px 2px rgba(30, 27, 58, 0.06), 0 6px 18px rgba(79, 70, 229, 0.07);
+      }
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, sans-serif; color: var(--text); background: var(--bg); line-height: 1.5; margin: 0; }
+      main { max-width: 960px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+      h1 { margin: 0 0 1.75rem; font-size: 2rem; letter-spacing: -0.02em; color: var(--accent); }
+      h2 { margin: 2.25rem 0 1rem; font-size: 1.35rem; }
+      h3 { margin: 2rem 0 0.75rem; font-size: 1.1rem; }
+      p { margin: 0 0 1rem; }
+      a { color: var(--accent); text-decoration: none; font-weight: 500; }
+      a:hover { text-decoration: underline; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; color: var(--muted); }
+
+      fieldset { display: flex; gap: 1rem 1.25rem; align-items: end; flex-wrap: wrap; margin: 0 0 1.5rem; padding: 1.25rem 1.5rem 1.4rem; background: var(--card); border: 0; border-radius: 12px; box-shadow: var(--shadow); }
+      legend { float: left; width: 100%; margin: 0 0 0.25rem; padding: 0; font-weight: 600; font-size: 1.05rem; }
+      legend + * { clear: both; }
+      label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem; font-weight: 500; color: var(--muted); }
+      input, select { height: 2.4rem; font: inherit; font-size: 0.95rem; color: var(--text); padding: 0.5rem 0.7rem; background: #fff; border: 1px solid #d5d8ee; border-radius: 8px; }
+      input:focus, select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.18); }
+      button { font: inherit; font-size: 0.9rem; font-weight: 600; color: #fff; background: var(--accent); padding: 0.5rem 1rem; border: 0; border-radius: 8px; cursor: pointer; }
+      button:hover:not(:disabled) { background: var(--accent-dark); }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .key { flex-basis: 100%; margin: 0; font-size: 0.85rem; color: var(--muted); }
+
+      table { width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 1.25rem; background: var(--card); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
+      th, td { text-align: left; padding: 0.85rem 1.1rem; border-bottom: 1px solid var(--line); }
+      th { background: var(--accent-soft); color: var(--accent-dark); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+      tbody tr:last-child td { border-bottom: 0; }
+      tbody tr:hover { background: #f8f9ff; }
       .amount { text-align: right; font-variant-numeric: tabular-nums; }
-      .balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
-      .balances dt { font-size: 0.85rem; color: #555; }
-      .balances dd { margin: 0; font-variant-numeric: tabular-nums; }
-      .actions button { margin-right: 0.5rem; }
-      .error { color: #b00020; }
+      td.amount { font-weight: 600; }
+
+      .balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; margin: 0 0 1.75rem; }
+      .balances > div { padding: 1rem 1.15rem; background: var(--card); border-radius: 12px; border-top: 3px solid var(--accent); box-shadow: var(--shadow); }
+      .balances dt { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+      .balances dd { margin: 0.2rem 0 0; font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+      .actions button { margin-right: 0.5rem; padding: 0.3rem 0.7rem; font-size: 0.8rem; color: var(--accent-dark); background: var(--accent-soft); }
+      .actions button:hover:not(:disabled) { color: #fff; background: var(--accent); }
+      .error { margin: 0 0 1rem; padding: 0.75rem 1rem; color: var(--danger); background: #fdecef; border-left: 4px solid var(--danger); border-radius: 8px; }
+      .error p, .error ul { margin: 0; }
     </style>
   </head>
   <body>
