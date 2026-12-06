@@ -27,6 +27,28 @@ Do not build a solution silently.
 - React + TypeScript with Vite, in `web/`. Function components and hooks only.
 - Vitest. Integration tests hit a real Postgres database (`minipay_test`).
 
+## Layout
+
+```
+src/
+  server.ts, app.ts, config.ts, db.ts
+  requirements.ts   routes, zod schemas and SQL for requirements
+  errors.ts
+  money.ts          pure, no db import
+test/               one file per src file under test
+migrations/
+web/
+```
+
+- One file per feature. Its routes, schemas and SQL live together.
+- No folders under `src/`. No `routes/`, `services/`, `repositories/`,
+  `controllers/`, `domain/`, `models/`, `utils/`, `lib/` or `shared/`.
+- A money write (lock the requirement, read the balance, insert) is one
+  function with its `BEGIN … COMMIT` visible inside it. Never split a
+  transaction across files or pass a client through layers.
+- Before creating a file or folder not listed here: stop, name it, say
+  why, and name its two real callers. Wait for my answer.
+
 ## Non-goals
 
 - No Docker, auth, Kubernetes or CI config.
