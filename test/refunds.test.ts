@@ -171,6 +171,18 @@ describe("Idempotency-Key on refunds", () => {
     expect(await refundCount()).toBe(1n);
   });
 
+  test("10 parallel retries with the same key create one refund", async () => {
+    const requirementId = await overpaidRequirement("100.00", "150.00");
+    const opened = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));
+    opened.forEach((client) => client.release());
+
+    const responses = await Promise.all(Array.from({ length: 10 }, () => postRefund(requirementId, "1.00", "key-1")));
+
+    expect(responses.map((response) => response.statusCode)).toEqual(Array(10).fill(201));
+    expect(new Set(responses.map((response) => response.json<Refund>().id)).size).toBe(1);
+    expect(await refundCount()).toBe(1n);
+  });
+
   test("422 idempotency_key_reused: the same key with a different amount", async () => {
     const requirementId = await overpaidRequirement("100.00", "150.00");
     await postRefund(requirementId, "20.00", "key-1");
