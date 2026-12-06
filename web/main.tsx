@@ -23,6 +23,16 @@ type Payment = {
   created_at: string;
 };
 
+type Refund = {
+  id: string;
+  requirement_id: string;
+  amount: string;
+  currency: string;
+  status: "pending" | "completed";
+  created_at: string;
+  completed_at: string | null;
+};
+
 const transitions: Record<PaymentStatus, PaymentStatus[]> = {
   created: ["processing"],
   processing: ["succeeded", "failed"],
@@ -191,6 +201,31 @@ function PaymentForm({ requirement, onCreated }: { requirement: Requirement; onC
   );
 }
 
+function RefundForm({ requirement, onCreated }: { requirement: Requirement; onCreated: (refund: Refund) => void }) {
+  const { fields, change, idempotencyKey, submitting, problem, submit } = useIdempotentForm<Refund>(
+    `/requirements/${requirement.id}/refunds`,
+    { amount: "", currency: requirement.currency },
+    onCreated,
+  );
+
+  return (
+    <form onSubmit={submit}>
+      <fieldset disabled={submitting}>
+        <legend>New refund</legend>
+        <label>
+          Amount ({requirement.currency})
+          <input name="amount" value={fields.amount} onChange={change} placeholder="10.00" inputMode="decimal" />
+        </label>
+        <button type="submit">{submitting ? "Refunding…" : "Refund"}</button>
+        <p className="key">
+          Idempotency key: <code>{idempotencyKey}</code>
+        </p>
+      </fieldset>
+      {problem && <ApiErrorView problem={problem} />}
+    </form>
+  );
+}
+
 function RequirementList() {
   const [items, setItems] = useState<Requirement[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -273,6 +308,10 @@ function RequirementDetail({ id }: { id: string }) {
   const [moving, setMoving] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [moveProblem, setMoveProblem] = useState<Problem | null>(null);
+  const [refunds, setRefunds] = useState<Refund[]>([]);
+  const [refundsCursor, setRefundsCursor] = useState<string | null>(null);
+  const [refundsLoading, setRefundsLoading] = useState(true);
+  const [completeProblem, setCompleteProblem] = useState<Problem | null>(null);
 
   async function loadRequirement() {
     const result = await request<Requirement>(`/requirements/${id}`);
@@ -296,10 +335,47 @@ function RequirementDetail({ id }: { id: string }) {
     setNextCursor(result.data.next_cursor);
   }
 
+  async function loadRefunds(cursor: string | null) {
+    setRefundsLoading(true);
+    const query = `requirement_id=${id}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const result = await request<Page<Refund>>(`/refunds?${query}`);
+    setRefundsLoading(false);
+    if (!result.ok) {
+      setProblem(result.problem);
+      return;
+    }
+    setRefunds((list) => (cursor ? addUnique(list, result.data.data, false) : result.data.data));
+    setRefundsCursor(result.data.next_cursor);
+  }
+
   useEffect(() => {
     loadRequirement();
     loadPayments(null);
+    loadRefunds(null);
   }, [id]);
+
+  async function refunded(refund: Refund) {
+    setRefunds((list) => addUnique(list, [refund], true));
+    await loadRequirement();
+  }
+
+  async function complete(refund: Refund) {
+    setMoving(true);
+    setCompleteProblem(null);
+    const result = await request<Refund>(`/refunds/${refund.id}/transitions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ to: "completed" }),
+    });
+    if (result.ok) {
+      setRefunds((list) => list.map((item) => (item.id === refund.id ? result.data : item)));
+    } else {
+      setCompleteProblem(result.problem);
+      await loadRefunds(null);
+    }
+    await loadRequirement();
+    setMoving(false);
+  }
 
   async function created(payment: Payment) {
     setPayments((list) => addUnique(list, [payment], true));
@@ -387,6 +463,45 @@ function RequirementDetail({ id }: { id: string }) {
       {(nextCursor || loading) && (
         <button type="button" onClick={() => loadPayments(nextCursor)} disabled={loading || !nextCursor}>
           {loading ? "Loading…" : "Load more"}
+        </button>
+      )}
+      <RefundForm key={`refund-${requirement.id}`} requirement={requirement} onCreated={refunded} />
+      <h3>Refunds</h3>
+      <table>
+        <thead>
+          <tr>
+            <th className="amount">Amount</th>
+            <th>Status</th>
+            <th>Created</th>
+            <th>Completed</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {refunds.map((refund) => (
+            <tr key={refund.id}>
+              <td className="amount">
+                {refund.amount} {refund.currency}
+              </td>
+              <td>{refund.status}</td>
+              <td>{new Date(refund.created_at).toLocaleString()}</td>
+              <td>{refund.completed_at ? new Date(refund.completed_at).toLocaleString() : "—"}</td>
+              <td className="actions">
+                {refund.status === "pending" && (
+                  <button type="button" disabled={moving} onClick={() => complete(refund)}>
+                    Mark completed
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!refundsLoading && refunds.length === 0 && <p>No refunds yet.</p>}
+      {completeProblem && <ApiErrorView problem={completeProblem} />}
+      {(refundsCursor || refundsLoading) && (
+        <button type="button" onClick={() => loadRefunds(refundsCursor)} disabled={refundsLoading || !refundsCursor}>
+          {refundsLoading ? "Loading…" : "Load more"}
         </button>
       )}
     </>
