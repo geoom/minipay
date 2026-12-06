@@ -34,6 +34,16 @@ async function overpaidRequirement(due: string, paid: string): Promise<string> {
 }
 
 describe("POST /requirements/:id/refunds", () => {
+  test("a refund lowers the requirement's refundable balance and leaves it closed", async () => {
+    const requirementId = await overpaidRequirement("100.00", "150.00");
+    await inject("POST", `/requirements/${requirementId}/refunds`, { amount: "20.00", currency: "USD" });
+
+    const requirement = (await app.inject({ method: "GET", url: `/requirements/${requirementId}` })).json();
+
+    expect(requirement.status).toBe("closed");
+    expect(requirement.balances).toMatchObject({ refunded: "20.00", net: "130.00", refundable: "30.00" });
+  });
+
   test("20 parallel refunds of 10.00 against 50.00 refundable: 5 succeed, 15 are rejected, 50.00 refunded", async () => {
     const requirementId = await overpaidRequirement("100.00", "150.00");
     const opened = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));

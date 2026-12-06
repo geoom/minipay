@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { balances, type PaymentStatus } from "./balance.ts";
+import { balances, type PaymentStatus, type RefundStatus } from "./balance.ts";
 import { AppError } from "./errors.ts";
 import { formatAmount, parseAmount } from "./money.ts";
 
@@ -58,7 +58,7 @@ type Row = {
   cursor_at: string;
 };
 
-type PaymentFact = { amount_minor: bigint; status: PaymentStatus };
+type Fact<S> = { amount_minor: bigint; status: S };
 
 export function validate<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   const result = schema.safeParse(value);
@@ -73,20 +73,20 @@ export function validate<T extends z.ZodType>(schema: T, value: unknown): z.outp
   return result.data;
 }
 
-export async function loadPayments(pool: Pool, requirementIds: string[]): Promise<Map<string, PaymentFact[]>> {
-  const { rows } = await pool.query<PaymentFact & { requirement_id: string }>(
-    "SELECT requirement_id, amount_minor, status FROM payments WHERE requirement_id = ANY($1::uuid[])",
+async function loadFacts<S>(pool: Pool, table: "payments" | "refunds", requirementIds: string[]) {
+  const { rows } = await pool.query<Fact<S> & { requirement_id: string }>(
+    `SELECT requirement_id, amount_minor, status FROM ${table} WHERE requirement_id = ANY($1::uuid[])`,
     [requirementIds],
   );
-  const byRequirement = new Map<string, PaymentFact[]>();
+  const byRequirement = new Map<string, Fact<S>[]>();
   for (const { requirement_id, ...fact } of rows) {
     byRequirement.set(requirement_id, [...(byRequirement.get(requirement_id) ?? []), fact]);
   }
   return byRequirement;
 }
 
-function toJson(row: Row, payments: PaymentFact[]) {
-  const balance = balances(row, payments, []);
+function toJson(row: Row, payments: Fact<PaymentStatus>[], refunds: Fact<RefundStatus>[]) {
+  const balance = balances(row, payments, refunds);
   const format = (amount: bigint) => formatAmount(amount, row.currency);
   return {
     id: row.id,
@@ -107,8 +107,10 @@ function toJson(row: Row, payments: PaymentFact[]) {
 }
 
 async function withBalances(pool: Pool, rows: Row[]) {
-  const payments = await loadPayments(pool, rows.map((row) => row.id));
-  return rows.map((row) => toJson(row, payments.get(row.id) ?? []));
+  const ids = rows.map((row) => row.id);
+  const payments = await loadFacts<PaymentStatus>(pool, "payments", ids);
+  const refunds = await loadFacts<RefundStatus>(pool, "refunds", ids);
+  return rows.map((row) => toJson(row, payments.get(row.id) ?? [], refunds.get(row.id) ?? []));
 }
 
 export function encodeCursor(row: { cursor_at: string; id: string }): string {
