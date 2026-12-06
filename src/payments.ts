@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { balances, paymentStatuses, type PaymentStatus } from "./balance.ts";
 import { AppError } from "./errors.ts";
 import { formatAmount, parseAmount } from "./money.ts";
-import { createHeaders, cursor, cursorAt, encodeCursor, loadPayments, validate } from "./requirements.ts";
+import { createHeaders, cursor, cursorAt, encodeCursor, validate } from "./requirements.ts";
 
 const transitions: Record<PaymentStatus, readonly PaymentStatus[]> = {
   created: ["processing"],
@@ -74,8 +74,8 @@ function keyReused(): AppError {
   return new AppError(422, "idempotency_key_reused", "Idempotency-Key was already used with a different request");
 }
 
-async function findByKey(pool: Pool, idempotencyKey: string): Promise<(Row & { request_hash: string }) | undefined> {
-  const { rows } = await pool.query<Row & { request_hash: string }>(
+async function findByKey(client: PoolClient, idempotencyKey: string): Promise<(Row & { request_hash: string }) | undefined> {
+  const { rows } = await client.query<Row & { request_hash: string }>(
     `SELECT ${columns}, p.request_hash FROM payments p JOIN requirements r ON r.id = p.requirement_id
      WHERE p.idempotency_key = $1`,
     [idempotencyKey],
@@ -96,43 +96,61 @@ async function createPayment(
   idempotencyKey: string | undefined,
   requestHash: string | null,
 ): Promise<Row> {
-  const requirement = await pool.query<{ amount_minor: bigint; currency: string }>(
-    "SELECT amount_minor, currency FROM requirements WHERE id = $1",
-    [requirementId],
-  );
-  if (!requirement.rows[0]) throw notFound("Requirement");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
 
-  if (idempotencyKey !== undefined) {
-    const existing = await findByKey(pool, idempotencyKey);
-    if (existing) return replay(existing, requestHash);
-  }
-
-  if (input.currency !== requirement.rows[0].currency) {
-    throw new AppError(
-      422,
-      "currency_mismatch",
-      `Payment currency ${input.currency} does not match the requirement's ${requirement.rows[0].currency}`,
+    const requirement = await client.query<{ amount_minor: bigint; currency: string }>(
+      "SELECT amount_minor, currency FROM requirements WHERE id = $1 FOR UPDATE",
+      [requirementId],
     );
+    if (!requirement.rows[0]) throw notFound("Requirement");
+
+    if (idempotencyKey !== undefined) {
+      const existing = await findByKey(client, idempotencyKey);
+      if (existing) {
+        const row = replay(existing, requestHash);
+        await client.query("COMMIT");
+        return row;
+      }
+    }
+
+    if (input.currency !== requirement.rows[0].currency) {
+      throw new AppError(
+        422,
+        "currency_mismatch",
+        `Payment currency ${input.currency} does not match the requirement's ${requirement.rows[0].currency}`,
+      );
+    }
+
+    const payments = await client.query<{ amount_minor: bigint; status: PaymentStatus }>(
+      "SELECT amount_minor, status FROM payments WHERE requirement_id = $1",
+      [requirementId],
+    );
+    if (balances(requirement.rows[0], payments.rows, []).status === "closed") {
+      throw new AppError(409, "requirement_closed", "Requirement is closed and accepts no new payments");
+    }
+
+    const inserted = await client.query<Row>(
+      `WITH p AS (
+         INSERT INTO payments (requirement_id, amount_minor, idempotency_key, request_hash)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (idempotency_key) DO NOTHING
+         RETURNING *
+       )
+       SELECT ${columns} FROM p JOIN requirements r ON r.id = p.requirement_id`,
+      [requirementId, input.amount_minor, idempotencyKey ?? null, requestHash],
+    );
+    const row = inserted.rows[0] ?? replay((await findByKey(client, idempotencyKey!))!, requestHash);
+
+    await client.query("COMMIT");
+    return row;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
-
-  const payments = (await loadPayments(pool, [requirementId])).get(requirementId) ?? [];
-  if (balances(requirement.rows[0], payments, []).status === "closed") {
-    throw new AppError(409, "requirement_closed", "Requirement is closed and accepts no new payments");
-  }
-
-  const inserted = await pool.query<Row>(
-    `WITH p AS (
-       INSERT INTO payments (requirement_id, amount_minor, idempotency_key, request_hash)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING *
-     )
-     SELECT ${columns} FROM p JOIN requirements r ON r.id = p.requirement_id`,
-    [requirementId, input.amount_minor, idempotencyKey ?? null, requestHash],
-  );
-  if (inserted.rows[0]) return inserted.rows[0];
-
-  return replay((await findByKey(pool, idempotencyKey!))!, requestHash);
 }
 
 async function transitionPayment(pool: Pool, id: string, to: PaymentStatus): Promise<Row> {

@@ -67,7 +67,7 @@ async function createRefund(
     await client.query("BEGIN");
 
     const requirement = await client.query<{ amount_minor: bigint; currency: string }>(
-      "SELECT amount_minor, currency FROM requirements WHERE id = $1",
+      "SELECT amount_minor, currency FROM requirements WHERE id = $1 FOR UPDATE",
       [requirementId],
     );
     if (!requirement.rows[0]) throw new AppError(404, "not_found", "Requirement not found");
