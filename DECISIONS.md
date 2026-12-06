@@ -28,6 +28,7 @@ status      = outstanding > 0 ? open : closed
 - Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Supported currencies and their exponents live in code: PEN, USD, EUR 2; JPY 0; KWD 3. Any other is rejected. Amounts are built from the string, never through a float; zero, extra decimals and values above the BIGINT maximum are rejected.
 - Idempotency: optional `Idempotency-Key` header on every create, refunds included. The key and a hash of the request are stored under a unique index, which is the guarantee; a check in code alone races. Same key and same body replays the original response; same key with a different body is rejected (422). Keys are unique per resource type.
 - Pagination: cursor on (created_at, id), newest first. Offset pages shift when rows are inserted between requests.
+- Balances are computed by one pure function from a requirement, its payments and its refunds.
 
 ## Verified
 
