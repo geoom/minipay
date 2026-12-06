@@ -2,63 +2,64 @@
 
 ## The model
 
-Payments and refunds are immutable money facts: amounts never change, only status moves forward. Balances and the requirement status are derived from them on read; none is stored.
+Payments and refunds are immutable money facts: amounts never change, only status moves forward. Balances and status are derived from them on read; none is stored.
 
 ```
 due         = requirement amount
 paid        = sum of payments in succeeded
-pending_in  = sum of payments in created or processing
-refunded    = sum of refunds in pending or completed
+pending_in  = sum of payments in created or processing   (shown, never counted)
+refunded    = sum of refunds in pending or completed     (pending reserves at once)
 net         = paid - refunded
 outstanding = max(0, due - net)
 refundable  = max(0, net - due)
 status      = outstanding > 0 ? open : closed
 ```
 
-## Decided
+## 1. Where the refundable balance lives
 
-- Refundable balance: derived, not stored, not a credit that moves between requirements. Costs: every read sums payments and refunds, status cannot be indexed, and excess cannot pay another requirement. Accepted because a stored balance can drift from the facts.
-- Status: derived with the formula, never set. A stored status needs an update rule for every event, and each rule is a place for a bug.
-- Refund allocation: a refund belongs to the requirement, not to a payment. The model cannot say which instrument a refund goes back to.
-- Amount edits: not allowed. Raising the amount after a refund breaks the invariant: due 100.00, paid 150.00, refunded 50.00; raise due to 120.00 and 50.00 was refunded against 30.00 overpaid. Cancelling is out of scope.
-- `closed` means the customer owes nothing. A closed requirement can still hold a refundable balance, so the list gets a `refundable > 0` filter.
-- A new payment on a closed requirement is rejected; one created while it was open can still succeed.
-- Currency: each payment and refund states its currency; it must equal the requirement's, else 422.
-- Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API. Supported currencies and their exponents live in code: PEN, USD, EUR 2; JPY 0; KWD 3. Any other is rejected. Amounts are built from the string, never through a float; zero, extra decimals and values above the BIGINT maximum are rejected.
-- Idempotency: optional `Idempotency-Key` header on every create, refunds included. The key and a hash of the request are stored under a unique index, which is the guarantee; a check in code alone races. Same key and same body replays the original response; same key with a different body is rejected (422). Keys are unique per resource type. An idempotent replay is resolved before any business rule: a retry of the payment that closed a requirement returns that payment, not 409.
-- Pagination: cursor on (created_at, id), newest first. Offset pages shift when rows are inserted between requests.
-- Balances are computed by one pure function from a requirement, its payments and its refunds.
-- A new payment on a closed requirement is rejected (409); one created while it was open can still succeed.
-- Transitions: payments and refunds move through endpoints that simulate the gateway; the allowed moves live in one table. Payments: created → processing → succeeded | failed. Any other is rejected (409). A requirement's status is never moved by hand.
-- A refund above the refundable balance is rejected (409).
-- Concurrency: refunds and payments take a row lock on their requirement (`SELECT ... FOR UPDATE`) in the same transaction that reads the balance and inserts. Under READ COMMITTED, without it, two refunds read the same balance and both insert.
-- Refunds: pending → completed. A refund cannot fail, kept to the brief.
-- Movements: a payment counts when it succeeds, a refund when it is created, read in one consistent snapshot.
+Derived on read. Not a stored number, not a credit that moves between requirements.
 
-## Verified
+- Breaks: every read sums payments and refunds, and status cannot be indexed. An overpayment on A cannot pay B: it is refunded and paid again.
+- Least bad: a stored number drifts after one missed update; a movable credit is a new product (a wallet, locks across requirements, rules the brief does not give).
+- Surprising case: requirement 100.00; payments of 100.00 and 40.00 created while open. The 100.00 succeeds: closed. Later the 40.00 succeeds: refundable 40.00 on a closed requirement, with no new payment.
 
-- Money parsing and formatting: unit tests in `test/money.test.ts`.
-- Errors: one shape, `{ "error": { "code", "message", "details" } }`, validated before anything is written. Codes: `validation_error` 422 (`details` is `[{ path, message }]`), `invalid_amount` 422, `unsupported_currency` 422, `idempotency_key_reused` 422, `invalid_json` 400, `not_found` 404: integration tests in `test/requirements.test.ts`.
-- Idempotent replay returns `201` with the original body and writes nothing; same key with a different body is rejected (422); pages do not overlap or skip rows, even when rows share a `created_at`: integration tests in `test/requirements.test.ts`.
-- Balance formulas; a failed payment changes no balance (unit).
-- Overpayment opens a refundable balance; a payment on a closed requirement is rejected; currency mismatch (integration).
-- 10 parallel requests with one key create one payment, with no lock yet: the unique index alone holds.
-- The transition table (unit); invalid transitions rejected (integration).
-- A pending refund reduces refundable at once; completing it changes nothing; a refund never reopens a requirement; idempotent refund retries; invalid refund transitions (integration).
-- 100.00 due; 80.00 and 50.00 succeeded, 30.00 failed; refund 20.00 → net 110.00, outstanding 0.00, refundable 10.00, closed.
+## 2. How the requirement status is computed
 
-## Found in tests
+Derived with the formula, never set.
 
-- Without a lock, 20 parallel refunds of 10.00 against 50.00 refundable created `<min>`–`<max>` refunds instead of 5. Failed`<N>`/10 runs.
+- A refund completes: nothing changes; pending already reserved the balance.
+- A payment fails: only pending_in drops.
+- Closed is final: succeeded payments never revert and refunds come only out of the excess.
+- The amount is edited after payments exist: not allowed. Due 100.00, paid 150.00, refunded 50.00 is valid; raising due to 120.00 leaves 50.00 refunded against 30.00 overpaid and reopens it. Cancelling is out of scope.
 
-## Open, to settle in code
+## 3. Which payment a refund reduces
 
-- How concurrent refunds are serialized. A test must fail without the protection first.
-- What breaks at 100k payments/day.
+None. The excess belongs to all payments together.
 
-## What the brief leaves open
+- Can answer: how much was refunded, when, in which status, and that the invariant held throughout.
+- Cannot answer: which instrument gets the money back, or how much of each payment was refunded, which reconciliation needs.
+- Would take a `payment_id` on refunds and an allocation rule; the brief gives none.
 
-- Who moves statuses is not said.
-- A refund cannot fail: a refund the gateway rejects would keep its balance reserved.
-- Editing the amount is asked about, but no update is defined.
-- Payments on a closed requirement are not covered.
+## 4. What the brief gets wrong or leaves open
+
+- Who moves statuses is not said: transition endpoints simulate the gateway, and any other transition is rejected (409).
+- A refund cannot fail, so one the gateway rejects keeps its balance reserved. Kept to the brief; the next step is a `failed` status that releases it.
+- Editing the amount is asked about, but there is no update: forbidden (question 2).
+- Idempotency is asked only for payments, but a retried refund is a double refund: every create accepts an optional key.
+- `closed` means nothing is owed, not that nothing is left to do: due 100.00, paid 140.00 is closed with 40.00 to refund. Refundable is shown next to status; the list cannot filter by it.
+
+## Other rules
+
+- Money: integer minor units (`BIGINT` / `bigint`), decimal strings in the API; extra decimals are rejected, never rounded.
+- A payment or refund in another currency than the requirement's is rejected (422).
+- A new payment on a closed requirement is rejected (409).
+- Idempotency: a unique index is the guarantee; a check in code alone races. A replay is resolved before any business rule; the same key with a different body is rejected (422).
+- Concurrency: a refund locks the requirement row (`SELECT ... FOR UPDATE`) before reading the balance. Without it, two refunds under READ COMMITTED read the same balance and both insert.
+
+## What breaks at 100k payments/day
+
+About 1.2 per second on average: volume alone is not the problem.
+
+- The status filter recomputes paid for every requirement it scans. Fix: a balances projection written under the requirement lock, which payment transitions do not take today, checked by a reconciliation job.
+- The row lock serializes payment and refund creation per requirement: a bottleneck for one requirement with many payers.
+- Real webhooks arrive late, duplicated and out of order: transitions need event ids and must ignore stale events.
